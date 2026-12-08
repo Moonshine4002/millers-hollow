@@ -5,6 +5,7 @@ description = "The Werewolves of Miller's Hollow with LLM AI agents."
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
+    "jsonpatch>=1.48",
     "litellm>=1.109.1",
     "ollama>=0.6.3",
     "pydantic>=2.14.3",

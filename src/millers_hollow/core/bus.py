@@ -2,14 +2,18 @@ import asyncio
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from typing import Any
+from uuid import UUID
 
 
 @dataclass(frozen=True)
 class Output:
-    content: str
     channel: str
+    content: str
     stream: bool = False
     end: bool = False
+    structured: bool = False
+    field: str = ''
+    speaker: UUID | None = None
 
 
 class OutputBus:

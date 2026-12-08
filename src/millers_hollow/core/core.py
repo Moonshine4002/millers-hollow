@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field
 
-from millers_hollow.llm.llm import LLM
+from millers_hollow.llm.llm import LLM, input_chat
 from millers_hollow.localization.manager import tr
 from millers_hollow.util.log import Logger
 
@@ -147,6 +147,7 @@ class Game:
 
     async def __aenter__(self) -> Self:
         async def cli_consumer(queue: asyncio.Queue[Output]) -> None:
+            start_flag = True
             while True:
                 try:
                     output = await queue.get()
@@ -157,11 +158,26 @@ class Game:
                         print(output.content)
                     case 'content':
                         if not output.stream:
+                            raise NotImplementedError
+                        if output.end:
+                            if not start_flag:
+                                print()
+                            start_flag = True
                             continue
-                        if not output.end:
-                            print(output.content, end='', flush=True)
+                        if not output.structured or output.field != 'speech':
                             continue
-                        print(output.content)
+                        player = self.get_player(output.speaker)
+                        if self.cli == output.speaker:
+                            continue
+                        if start_flag:
+                            start_flag = False
+                            print(
+                                f'{tr("player.seat", seat=player.seat)}: ',
+                                end='',
+                                flush=True,
+                            )
+                        print(output.content, end='', flush=True)
+                        continue
                     case 'reasoning' | 'prompt' | 'summary':
                         pass
                     case _:
@@ -173,7 +189,7 @@ class Game:
                     output = await queue.get()
                 except asyncio.QueueShutDown:
                     break
-                if output.stream:
+                if output.stream and not output.end:
                     continue
                 self.logger.logger.info('[%s] %s', output.channel, output.content)
 
@@ -194,7 +210,8 @@ class Game:
         self.players: dict[UUID, Player] = {}
         for i, (char, occ) in enumerate(zip(chars, occs)):
             self.players[char.uuid] = Player(char, occ, i + 1)
-        random.choice(tuple(self.players.values())).model = 'human'  # temp
+        self.cli = random.choice(tuple(self.players.keys()))
+        self.get_player(self.cli).model = 'human'  # temp
 
     @singledispatchmethod
     def get_player(self, attr) -> Player:
@@ -219,7 +236,7 @@ class Game:
             f'- {player.public_info()}' for player in self.players.values()
         )
         history_msg = '\n'.join(self.history.get_record(player))
-        stream_prompt = self.PROMPT_TEMPLATE.format(
+        prompt = self.PROMPT_TEMPLATE.format(
             seat=tr('player.seat', seat=player.seat),
             name=player.name,
             role=tr(f'role.{player.role}'),
@@ -232,22 +249,13 @@ class Game:
             task=task,
             output_format=tr('format'),
         )
-        self.output_bus.publish(Output(stream_prompt, 'prompt'))
-        if player.model == 'human':  # temp
-            raw = await asyncio.to_thread(input, f'{task}{tr("base.colon")}')  # temp
+        self.output_bus.publish(Output('prompt', prompt))
+        if player.model == 'human':  # debug
+            structured = await input_chat(action, self.output_bus, player.uuid)
         else:
-            raw = await self.llm.stream_chat(
-                player.model, stream_prompt, self.output_bus
+            structured = await self.llm.consumer(
+                player.model, prompt, action, self.output_bus, player.uuid
             )
-
-        structured_prompt = f'{raw}\n{tr("prompt.summary")}'
-        self.output_bus.publish(Output(structured_prompt, 'prompt'))
-        structured = await self.llm.structured_chat(
-            'ollama-local',
-            structured_prompt,
-            action,
-            self.output_bus,
-        )
         match structured:
             case ActionSpeech():
                 self.history.add_record(structured.summary, player, channel)
@@ -262,7 +270,7 @@ class Game:
 
     def narration(self, narration: str) -> None:
         self.history.add_record(narration, None, 'public')
-        self.output_bus.publish(Output(narration, 'narration'))
+        self.output_bus.publish(Output('narration', narration))
 
     def end(self) -> str:
         innocents = len(
@@ -280,11 +288,9 @@ class Game:
             )
         )
         if mafiosi == 0:
-            self.narration(tr('game.win.innocents'))
-            return 'innocents'
+            return tr('game.win.innocents')
         elif mafiosi >= innocents:
-            self.narration(tr('game.win.mafiosi'))
-            return 'mafiosi'
+            return tr('game.win.mafiosi')
         return ''
 
     async def loop(self) -> None:
@@ -364,8 +370,9 @@ async def main() -> None:
     ]  # temp
 
     async with Game(chars, mafia_setup) as game:
-        while not game.end():
+        while not (winner := game.end()):
             await game.loop()
+        game.narration(winner)
 
 
 if __name__ == '__main__':
