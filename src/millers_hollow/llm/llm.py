@@ -95,6 +95,7 @@ async def input_chat(
             continue
         adapter = TypeAdapter(annotation)
         while True:
+            await bus.flush()
             raw = await asyncio.to_thread(input, f'{name} ({annotation.__name__}): ')
             try:
                 value = raw if annotation is str else ast.literal_eval(raw)

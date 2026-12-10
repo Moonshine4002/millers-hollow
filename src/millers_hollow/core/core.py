@@ -146,55 +146,46 @@ class Game:
         self.restart()
 
     async def __aenter__(self) -> Self:
-        async def cli_consumer(queue: asyncio.Queue[Output]) -> None:
-            start_flag = True
-            while True:
-                try:
-                    output = await queue.get()
-                except asyncio.QueueShutDown:
-                    break
-                match output.channel:
-                    case 'narration':
-                        print(output.content)
-                    case 'content':
-                        if not output.stream:
-                            raise NotImplementedError
-                        if output.end:
-                            if not start_flag:
-                                print()
-                            start_flag = True
-                            continue
-                        if not output.structured or output.field != 'speech':
-                            continue
-                        player = self.get_player(output.speaker)
-                        if self.cli == output.speaker:
-                            continue
-                        if start_flag:
-                            start_flag = False
-                            print(
-                                f'{tr("player.seat", seat=player.seat)}: ',
-                                end='',
-                                flush=True,
-                            )
-                        print(output.content, end='', flush=True)
-                        continue
-                    case 'reasoning' | 'prompt' | 'summary':
-                        pass
-                    case _:
-                        raise ValueError(f'unknown output channel: {output.channel}')
+        start_flag = True
 
-        async def log_consumer(queue: asyncio.Queue[Output]) -> None:
-            while True:
-                try:
-                    output = await queue.get()
-                except asyncio.QueueShutDown:
-                    break
-                if output.stream and not output.end:
-                    continue
-                self.logger.logger.info('[%s] %s', output.channel, output.content)
+        async def cli_consumer(output: Output) -> None:
+            nonlocal start_flag
+            match output.channel:
+                case 'narration':
+                    print(output.content)
+                case 'content':
+                    if not output.stream:
+                        raise NotImplementedError
+                    if output.end:
+                        if not start_flag:
+                            print()
+                        start_flag = True
+                        return
+                    if not output.structured or output.field != 'speech':
+                        return
+                    player = self.get_player(output.speaker)
+                    if self.cli == output.speaker:
+                        return
+                    if start_flag:
+                        start_flag = False
+                        print(
+                            f'{tr("player.seat", seat=player.seat)}: ',
+                            end='',
+                            flush=True,
+                        )
+                    print(output.content, end='', flush=True)
+                case 'reasoning' | 'prompt' | 'summary':
+                    pass
+                case _:
+                    raise ValueError(f'unknown output channel: {output.channel}')
 
-        self.output_bus.subscribe(cli_consumer)
-        self.output_bus.subscribe(log_consumer)
+        async def log_consumer(output: Output) -> None:
+            if output.stream and not output.end:
+                return
+            self.logger.logger.info('[%s] %s', output.channel, output.content)
+
+        self.output_bus.subscribe('cli', cli_consumer)
+        self.output_bus.subscribe('log', log_consumer)
 
         return self
 
